@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Cifrado Híbrido</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 600px;
+      margin: 60px auto;
+      padding: 0 20px;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 5px; }
+    p  { color: #666; font-size: 0.9rem; margin-bottom: 20px; }
+    textarea {
+      width: 100%;
+      height: 100px;
+      padding: 10px;
+      font-size: 1rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      resize: vertical;
+    }
+    button {
+      margin-top: 10px;
+      padding: 10px 20px;
+      font-size: 1rem;
+      background: #2563eb;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    #status {
+      margin-top: 20px;
+      padding: 12px;
+      background: #f3f4f6;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+      min-height: 40px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Cifrado Híbrido — RSA + AES</h1>
+  <p>Escribe un mensaje, se cifrará con AES-256 y la clave viajará protegida con RSA.</p>
+
+  <textarea id="mensaje" placeholder="Escribe tu mensaje aquí..."></textarea>
+  <br />
+  <button onclick="enviar()">Cifrar y Enviar</button>
+
+  <div id="status">Esperando...</div>
+
+<script>
+  function toB64(buf) {
+    return btoa(String.fromCharCode(...new Uint8Array(buf)));
+  }
+
+  function fromB64(b64) {
+    return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  }
+
+  async function importarLlavePublica(pem) {
+    const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, '');
+    const der  = fromB64(b64);
+    return crypto.subtle.importKey(
+      'spki', der.buffer,
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false, ['encrypt']
+    );
+  }
+
+  async function enviar() {
+    const mensaje = document.getElementById('mensaje').value.trim();
+    const status  = document.getElementById('status');
+
+    if (!mensaje) {
+      status.textContent = 'Por favor escribe un mensaje.';
+      return;
+    }
+
+    status.textContent = 'Paso 1: Obteniendo llave pública del servidor...';
+
+    // 1. Obtener llave pública RSA
+    const res       = await fetch('/api/public-key');
+    const { publicKey } = await res.json();
+    const rsaKey    = await importarLlavePublica(publicKey);
+
+    status.textContent += '\nPaso 2: Generando clave AES-256 e IV...';
+
+    // 2. Generar clave AES y IV
+    const aesKey = await crypto.subtle.generateKey(
+      { name: 'AES-CBC', length: 256 }, true, ['encrypt']
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(16));
+
+    status.textContent += '\nPaso 3: Cifrando el mensaje con AES...';
+
+    // 3. Cifrar mensaje con AES
+    const encoded       = new TextEncoder().encode(mensaje);
+    const mensajeCifrado = await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, aesKey, encoded);
+
+    status.textContent += '\nPaso 4: Cifrando la clave AES con RSA...';
+
+    // 4. Cifrar la clave AES con RSA
+    const rawAES     = await crypto.subtle.exportKey('raw', aesKey);
+    const claveCifrada = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaKey, rawAES);
+
+    status.textContent += '\nPaso 5: Enviando paquete al servidor...';
+
+    // 5. Enviar todo al servidor
+    const payload = {
+      encryptedMessage: toB64(mensajeCifrado),
+      encryptedAESKey:  toB64(claveCifrada),
+      iv:               toB64(iv),
+    };
+
+    const response = await fetch('/api/secure-message', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify(payload),
+    });
+
+    const resultado = await response.json();
+    status.textContent += '\n\n' + resultado.message;
+  }
+</script>
+
+</body>
+</html>
